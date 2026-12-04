@@ -1198,6 +1198,13 @@
         ytImportStatus.textContent = 'Saved video selected: ' + file.name + '. Set a clip range and choose Export Style below.';
         const fallback = document.getElementById('youtubeDownloadFallback');
         if (fallback) fallback.style.display = 'none';
+        const importedLink = document.getElementById('importDownloadLink');
+        if (importedLink.dataset.blobUrl) {
+          URL.revokeObjectURL(importedLink.dataset.blobUrl);
+          delete importedLink.dataset.blobUrl;
+        }
+        importedLink.removeAttribute('href');
+        importedLink.style.display = 'none';
       }
     }
 
