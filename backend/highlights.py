@@ -28,6 +28,8 @@ MAX_BYTES = 90 * 1024 * 1024
 MAX_SECONDS = 600
 JOBS: dict[str, dict] = {}
 ACTIVE_JOB: str | None = None
+ACTIVE_EXPORT_JOB: str | None = None
+EXPORT_JOBS: dict[str, dict] = {}
 EXPIRE_SECONDS = 3600
 OUTPUT_SIZES = {"540p": (540, 960), "1080p": (1080, 1920), "4k": (2160, 3840)}
 HOOKS = ("wait", "watch", "listen", "look", "imagine", "what if", "why", "how",
@@ -435,8 +437,8 @@ async def start_highlights(
     if video_layout not in ("portrait_blur", "blur", "crop"):
         raise HTTPException(400, "Choose portrait blur, full-width blur, or center crop")
     cleanup_jobs()
-    if ACTIVE_JOB is not None:
-        raise HTTPException(429, "Another highlight analysis is underway. Try again shortly.")
+    if ACTIVE_JOB is not None or ACTIVE_EXPORT_JOB is not None:
+        raise HTTPException(429, "Another video export or highlight analysis is underway. Try again shortly.")
     if not file.filename or Path(file.filename).suffix.lower() not in (".mp4", ".mov", ".m4v", ".webm", ".mkv"):
         raise HTTPException(400, "Choose an MP4, MOV, M4V, WEBM or MKV video file")
     folder = tempfile.mkdtemp(prefix="clips4u_analysis_")
@@ -496,5 +498,205 @@ def download_highlight(job_id: str, rank: int, x_clips4u_key: str | None = Heade
     return FileResponse(
         str(file_path), media_type="video/mp4",
         filename=f"clips4u-highlight-{rank}.mp4", content_disposition_type="attachment",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    )
+
+
+# Manual Export Style 1080p/4K is rendered on Oracle instead of FFmpeg.wasm
+# because mobile browsers frequently run out of memory at these frame sizes.
+EXPORT_QUALITIES = {"1080p": (1080, 1920), "4k": (2160, 3840)}
+EXPORT_STYLES = ("original", "vertical-blur", "center-crop", "classic-vertical")
+MAX_EXPORT_UPLOAD_BYTES = 250 * 1024 * 1024
+MAX_EXPORT_OUTPUT_BYTES = 400 * 1024 * 1024
+
+
+def cleanup_export_jobs() -> None:
+    now = time.time()
+    for ident, job in list(EXPORT_JOBS.items()):
+        if job.get("status") in ("complete", "error") and now - job.get("updated", now) > EXPIRE_SECONDS:
+            if job.get("output_dir"):
+                shutil.rmtree(job["output_dir"], ignore_errors=True)
+            del EXPORT_JOBS[ident]
+
+
+def render_manual_export(
+    job_id: str, folder: str, source_path: str,
+    start: float, end: float, export_style: str, output_quality: str
+) -> None:
+    global ACTIVE_EXPORT_JOB
+    job = EXPORT_JOBS[job_id]
+    try:
+        job.update(status="running", stage="Inspecting source video", updated=time.time())
+        duration = probe_seconds(Path(source_path))
+        if end > duration + 0.25:
+            raise ValueError("Selected end time exceeds the source video length.")
+        details = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "json", source_path],
+            capture_output=True, text=True, timeout=30
+        )
+        if details.returncode:
+            raise ValueError("Could not read the source video.")
+        streams = json.loads(details.stdout).get("streams", [])
+        if not streams:
+            raise ValueError("The uploaded file has no readable video.")
+        source_width, source_height = int(streams[0]["width"]), int(streams[0]["height"])
+        width, height = EXPORT_QUALITIES[output_quality]
+        if export_style == "original" and source_width > source_height:
+            width, height = height, width  # 3840x2160 landscape 4K, not vertical
+        if export_style == "vertical-blur":
+            foreground_width = int(width * 0.88) // 2 * 2
+            foreground_height = int(height * 0.88) // 2 * 2
+            graph = (
+                "[0:v]fps=30,split=2[bgsrc][fgsrc];"
+                "[bgsrc]scale=270:480:force_original_aspect_ratio=increase,"
+                "crop=270:480,boxblur=18:2,"
+                f"scale={width}:{height}:flags=bicubic,setsar=1[bg];"
+                f"[fgsrc]scale={foreground_width}:{foreground_height}:"
+                "force_original_aspect_ratio=decrease:"
+                "force_divisible_by=2:flags=lanczos,setsar=1[fg];"
+                "[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[vout]"
+            )
+            filter_args = ["-filter_complex", graph, "-map", "[vout]"]
+        elif export_style == "center-crop":
+            chain = (
+                f"fps=30,scale={width}:{height}:force_original_aspect_ratio=increase:"
+                f"flags=lanczos,crop={width}:{height},setsar=1,format=yuv420p"
+            )
+            filter_args = ["-vf", chain, "-map", "0:v:0"]
+        elif export_style == "classic-vertical":
+            chain = (
+                f"fps=30,scale={width}:{height}:force_original_aspect_ratio=decrease:"
+                "force_divisible_by=2:flags=lanczos,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+            )
+            filter_args = ["-vf", chain, "-map", "0:v:0"]
+        else:
+            chain = (
+                f"fps=30,scale={width}:{height}:force_original_aspect_ratio=decrease:"
+                "force_divisible_by=2:flags=lanczos,setsar=1,format=yuv420p"
+            )
+            filter_args = ["-vf", chain, "-map", "0:v:0"]
+        output_path = Path(folder) / "manual-export.mp4"
+        job.update(stage="Rendering " + output_quality.upper() + " video", updated=time.time())
+        command = [
+            "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+            "-filter_threads", "1", "-filter_complex_threads", "1",
+            "-y", "-ss", str(start), "-i", source_path, "-t", str(end - start),
+        ]
+        command.extend(filter_args)
+        command.extend([
+            "-map", "0:a:0?", "-c:v", "libx264", "-preset", "ultrafast",
+            "-crf", "21" if output_quality == "4k" else "20",
+            "-threads", "2", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+            str(output_path)
+        ])
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=1200)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("Rendering exceeded the server time limit. Try a shorter selection.") from exc
+        if result.returncode or not output_path.is_file() or not output_path.stat().st_size:
+            logger.warning("manual export ffmpeg failed exit=%s style=%s quality=%s",
+                           result.returncode, export_style, output_quality)
+            raise ValueError("The render failed. Try a shorter clip or 1080p.")
+        if output_path.stat().st_size > MAX_EXPORT_OUTPUT_BYTES:
+            raise ValueError("The finished video is too large to transfer. Try a shorter clip or 1080p.")
+        # No originals are retained once encoding completes.
+        Path(source_path).unlink(missing_ok=True)
+        job.update(status="complete", stage="Ready to download",
+                   output_dir=folder, updated=time.time())
+    except ValueError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        job.update(status="error", stage="Unable to export", error=str(exc), updated=time.time())
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        logger.warning("manual export error type=%s", type(exc).__name__)
+        job.update(status="error", stage="Unable to export",
+                   error="Export could not finish on Oracle. Try a shorter clip or 1080p.",
+                   updated=time.time())
+    finally:
+        ACTIVE_EXPORT_JOB = None
+
+
+@router.post("/api/manual-export", status_code=202)
+async def start_manual_export(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    rights_confirmed: str = Form("false"),
+    start: float = Form(0),
+    end: float = Form(30),
+    export_style: str = Form("vertical-blur"),
+    output_quality: str = Form("4k"),
+    x_clips4u_key: str | None = Header(default=None),
+):
+    global ACTIVE_EXPORT_JOB
+    require_key(x_clips4u_key)
+    if rights_confirmed.lower() != "true":
+        raise HTTPException(400, "Confirm you have permission to upload and edit this video.")
+    if export_style not in EXPORT_STYLES or output_quality not in EXPORT_QUALITIES:
+        raise HTTPException(400, "Select a supported export style and quality.")
+    if not (0 <= start < end <= MAX_SECONDS and 0.5 <= end - start <= 60):
+        raise HTTPException(400, "Oracle high-resolution exports support 0.5 to 60 seconds per clip.")
+    if not file.filename or Path(file.filename).suffix.lower() not in (".mp4", ".mov", ".m4v", ".webm", ".mkv"):
+        raise HTTPException(400, "Choose a supported video file.")
+    cleanup_export_jobs()
+    if ACTIVE_JOB is not None or ACTIVE_EXPORT_JOB is not None:
+        raise HTTPException(429, "Another export or highlight analysis is running. Try again after it finishes.")
+    folder = tempfile.mkdtemp(prefix="clips4u_manual_export_")
+    source = Path(folder) / ("source" + Path(file.filename).suffix.lower())
+    # Reserve the export slot before the upload; avoid overlapping RAM-heavy jobs.
+    job_id = token_urlsafe(20)
+    ACTIVE_EXPORT_JOB = job_id
+    try:
+        total = 0
+        with open(source, "wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_EXPORT_UPLOAD_BYTES:
+                    raise HTTPException(413, "Source file exceeds the 250 MB high-resolution export limit.")
+                output.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "Video file is empty.")
+    except Exception:
+        ACTIVE_EXPORT_JOB = None
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        await file.close()
+    EXPORT_JOBS[job_id] = {
+        "status": "queued", "stage": "Preparing Oracle render",
+        "updated": time.time()
+    }
+    background_tasks.add_task(
+        render_manual_export, job_id, folder, str(source),
+        start, end, export_style, output_quality
+    )
+    return {"job_id": job_id, "status": "queued"}
+
+
+@router.get("/api/manual-export/{job_id}")
+def manual_export_status(job_id: str, x_clips4u_key: str | None = Header(default=None)):
+    require_key(x_clips4u_key)
+    cleanup_export_jobs()
+    job = EXPORT_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(404, "Manual export expired or server restarted.")
+    return {k: job[k] for k in ("status", "stage", "error") if k in job}
+
+
+@router.get("/api/manual-export/{job_id}/video")
+def download_manual_export(job_id: str, x_clips4u_key: str | None = Header(default=None)):
+    require_key(x_clips4u_key)
+    cleanup_export_jobs()
+    job = EXPORT_JOBS.get(job_id)
+    if job is None or job.get("status") != "complete":
+        raise HTTPException(404, "Export not ready or expired.")
+    file_path = Path(job["output_dir"]) / "manual-export.mp4"
+    if not file_path.is_file():
+        raise HTTPException(404, "Export video expired.")
+    return FileResponse(
+        str(file_path), media_type="video/mp4", filename="clips4u-4k-export.mp4",
+        content_disposition_type="attachment",
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     )
