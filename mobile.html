@@ -551,11 +551,11 @@
             <div class="label-row"><span>Export style</span></div>
             <div class="option-grid">
               <label class="radio"><input type="radio" name="exportStyle" value="original"> Original aspect</label>
-              <label class="radio"><input type="radio" name="exportStyle" value="vertical-blur" checked> 9:16 vertical + blur (recommended)</label>
+              <label class="radio"><input type="radio" name="exportStyle" value="vertical-blur" checked> 9:16 landscape foreground + blur (recommended)</label>
               <label class="radio"><input type="radio" name="exportStyle" value="center-crop"> 9:16 center crop</label>
               <label class="radio"><input type="radio" name="exportStyle" value="classic-vertical"> 9:16 full frame</label>
             </div>
-            <p style="color:var(--muted);font-size:0.85rem;margin:10px 0 0;">For a landscape source, the original is sharp and edge-to-edge, with blur only above and below. Portrait sources cannot create a landscape original.</p>
+            <p style="color:var(--muted);font-size:0.85rem;margin:10px 0 0;">The sharp foreground is always a horizontal 16:9 window across the full width. The same video fills the top and bottom as a blur. Portrait sources are center-cropped to 16:9.</p>
             <div class="meta" id="sourceOrientationNote" role="status" aria-live="polite" style="margin-top:10px;">Choose a video to see its dimensions and orientation.</div>
 
             <div class="label-row" style="margin-top:16px;"><span>Output resolution</span></div>
@@ -740,11 +740,11 @@
       const note = document.getElementById('sourceOrientationNote');
       if (note) {
         if (orientation === 'landscape') {
-          note.textContent = 'Landscape source detected (' + w + ' × ' + h + '). Vertical + Blur will keep this original full-width and clear, with a blurred background above and below.';
+          note.textContent = 'Landscape source detected (' + w + ' × ' + h + '). The horizontal foreground will fill the screen width, with blur above and below.';
         } else if (orientation === 'portrait') {
-          note.textContent = 'Portrait source detected (' + w + ' × ' + h + '). For a full-width LANDSCAPE video over blur, choose the original horizontal recording. This portrait file cannot recreate the missing landscape sides.';
+          note.textContent = 'Portrait source detected (' + w + ' × ' + h + '). To create a horizontal foreground, the center of this source will be cropped to 16:9; the video cannot recover a wider camera view.';
         } else {
-          note.textContent = 'Video orientation: ' + orientation + '. Select a horizontal source for the edge-to-edge landscape look.';
+          note.textContent = 'Video orientation: ' + orientation + '. The foreground will be center-cropped to a horizontal 16:9 window.';
         }
       }
     }
@@ -829,16 +829,14 @@
     function getExportFilter(mode, width, height) {
       // Returns an object describing whether to use filter_complex and the filter string
       if (mode === 'vertical-blur') {
-        // Landscape: full-width, sharp foreground with blur only above/below.
-        // Portrait: slight inset to show the blurred backdrop; no invented sides.
-        const isLandscape = sourceVideo.videoWidth > sourceVideo.videoHeight;
-        const foregroundWidth = isLandscape ? width : Math.floor(width * 0.86 / 2) * 2;
-        const foregroundHeight = isLandscape ? height : Math.floor(height * 0.86 / 2) * 2;
+        // Exactly horizontal 16:9 sharp foreground, full-width and centered
+        // within the 9:16 blurred background. Portrait source = center crop.
+        const foregroundHeight = Math.round(width * 9 / 16 / 2) * 2;
         const filter =
           `[0:v]split=2[bgsrc][fgsrc];` +
           `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=18:2,setsar=1[bg];` +
-          `[fgsrc]scale=${foregroundWidth}:${foregroundHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1[fg];` +
-          `[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[outv]`;
+          `[fgsrc]scale=${width}:${foregroundHeight}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${foregroundHeight},setsar=1[fg];` +
+          `[bg][fg]overlay=0:(H-h)/2:format=auto,format=yuv420p[outv]`;
         return { useFilterComplex: true, filter };
       }
 
@@ -909,8 +907,8 @@
       if (exportMode === 'vertical-blur' && sourceVideo.videoHeight >= sourceVideo.videoWidth &&
           sourceVideo.videoHeight > 0 && !window.confirm(
         'This file is PORTRAIT (' + sourceVideo.videoWidth + ' × ' + sourceVideo.videoHeight + '). ' +
-        'It does not contain the landscape video you want across the width. ' +
-        'Continue with a portrait video and blurred border, or Cancel to select a LANDSCAPE original?')) return;
+        'The foreground will be a horizontal 16:9 window, made by CENTER-CROPPING this portrait source. ' +
+        'It cannot reveal a wider landscape scene. Continue, or Cancel to select a true landscape recording?')) return;
       if (quality === '4k' && !window.confirm(
         '4K will render on your Oracle server. It can be demanding and slow for a full 60-second clip. ' +
         'Smaller source videos are enlarged, not enhanced. Keep this page open during the render. Continue?')) return;
