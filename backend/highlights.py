@@ -545,14 +545,14 @@ def render_manual_export(
         if export_style == "original" and source_width > source_height:
             width, height = height, width  # 3840x2160 landscape 4K, not vertical
         if export_style == "vertical-blur":
-            foreground_width = int(width * 0.88) // 2 * 2
-            foreground_height = int(height * 0.88) // 2 * 2
+            # Preserve the complete foreground frame. For landscape videos, fit
+            # exactly to the output width, leaving blur only above and below.
             graph = (
                 "[0:v]fps=30,split=2[bgsrc][fgsrc];"
                 "[bgsrc]scale=270:480:force_original_aspect_ratio=increase,"
                 "crop=270:480,boxblur=18:2,"
                 f"scale={width}:{height}:flags=bicubic,setsar=1[bg];"
-                f"[fgsrc]scale={foreground_width}:{foreground_height}:"
+                f"[fgsrc]scale={width}:{height}:"
                 "force_original_aspect_ratio=decrease:"
                 "force_divisible_by=2:flags=lanczos,setsar=1[fg];"
                 "[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[vout]"
