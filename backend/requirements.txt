@@ -1,4 +1,5 @@
-fastapi>=0.115,<1
+# Pin FastAPI to pre-native-telemetry release; newer versions triggered 500 on CORS OPTIONS.
+fastapi==0.141.1
 uvicorn>=0.30,<1
 yt-dlp[default,curl-cffi]
 # Prefer the compatible curl_cffi version: newer browser fingerprints can be rejected by TikTok.
