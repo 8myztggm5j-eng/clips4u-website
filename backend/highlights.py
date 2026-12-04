@@ -532,7 +532,7 @@ def render_manual_export(
             raise ValueError("Selected end time exceeds the source video length.")
         details = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=width,height", "-of", "json", source_path],
+             "-show_entries", "stream=width,height:stream_side_data=rotation", "-of", "json", source_path],
             capture_output=True, text=True, timeout=30
         )
         if details.returncode:
@@ -541,18 +541,34 @@ def render_manual_export(
         if not streams:
             raise ValueError("The uploaded file has no readable video.")
         source_width, source_height = int(streams[0]["width"]), int(streams[0]["height"])
+        # The phone may store rotated portrait video as landscape pixel dimensions.
+        # FFmpeg applies display-matrix rotation automatically while transcoding.
+        rotation = next((
+            float(data["rotation"]) for data in streams[0].get("side_data_list", [])
+            if data.get("rotation") is not None
+        ), 0)
+        if int(abs(rotation)) % 180 == 90:
+            source_width, source_height = source_height, source_width
+        orientation = ("landscape" if source_width > source_height else
+                       "portrait" if source_height > source_width else "square")
+        job.update(source_orientation=orientation,
+                   source_width=source_width, source_height=source_height,
+                   updated=time.time())
         width, height = EXPORT_QUALITIES[output_quality]
         if export_style == "original" and source_width > source_height:
             width, height = height, width  # 3840x2160 landscape 4K, not vertical
         if export_style == "vertical-blur":
-            # Preserve the complete foreground frame. For landscape videos, fit
-            # exactly to the output width, leaving blur only above and below.
+            # Landscape: preserve the entire sharp original, full bleed side-to-side.
+            # Portrait: inset the foreground slightly so the blur is visible behind
+            # it. A portrait source cannot be turned into a landscape original.
+            foreground_width = width if orientation == "landscape" else int(width * 0.86) // 2 * 2
+            foreground_height = height if orientation == "landscape" else int(height * 0.86) // 2 * 2
             graph = (
                 "[0:v]fps=30,split=2[bgsrc][fgsrc];"
                 "[bgsrc]scale=270:480:force_original_aspect_ratio=increase,"
                 "crop=270:480,boxblur=18:2,"
                 f"scale={width}:{height}:flags=bicubic,setsar=1[bg];"
-                f"[fgsrc]scale={width}:{height}:"
+                f"[fgsrc]scale={foreground_width}:{foreground_height}:"
                 "force_original_aspect_ratio=decrease:"
                 "force_divisible_by=2:flags=lanczos,setsar=1[fg];"
                 "[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[vout]"
@@ -587,7 +603,7 @@ def render_manual_export(
         command.extend(filter_args)
         command.extend([
             "-map", "0:a:0?", "-c:v", "libx264", "-preset", "ultrafast",
-            "-crf", "21" if output_quality == "4k" else "20",
+            "-crf", "18" if output_quality == "4k" else "19",
             "-threads", "2", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
             str(output_path)
@@ -682,7 +698,7 @@ def manual_export_status(job_id: str, x_clips4u_key: str | None = Header(default
     job = EXPORT_JOBS.get(job_id)
     if job is None:
         raise HTTPException(404, "Manual export expired or server restarted.")
-    return {k: job[k] for k in ("status", "stage", "error") if k in job}
+    return {k: job[k] for k in ("status", "stage", "error", "source_orientation", "source_width", "source_height") if k in job}
 
 
 @router.get("/api/manual-export/{job_id}/video")
