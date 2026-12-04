@@ -558,20 +558,20 @@ def render_manual_export(
         if export_style == "original" and source_width > source_height:
             width, height = height, width  # 3840x2160 landscape 4K, not vertical
         if export_style == "vertical-blur":
-            # Landscape: preserve the entire sharp original, full bleed side-to-side.
-            # Portrait: inset the foreground slightly so the blur is visible behind
-            # it. A portrait source cannot be turned into a landscape original.
-            foreground_width = width if orientation == "landscape" else int(width * 0.86) // 2 * 2
-            foreground_height = height if orientation == "landscape" else int(height * 0.86) // 2 * 2
+            # A full-bleed 16:9 SHARP landscape window across the middle of
+            # the 9:16 canvas, regardless of input orientation.
+            # Landscape 16:9 sources keep their entire frame; portrait
+            # sources are CENTER-CROPPED to 16:9 (no missing sides invented).
+            foreground_height = round(width * 9 / 16 / 2) * 2
             graph = (
                 "[0:v]fps=30,split=2[bgsrc][fgsrc];"
                 "[bgsrc]scale=270:480:force_original_aspect_ratio=increase,"
                 "crop=270:480,boxblur=18:2,"
                 f"scale={width}:{height}:flags=bicubic,setsar=1[bg];"
-                f"[fgsrc]scale={foreground_width}:{foreground_height}:"
-                "force_original_aspect_ratio=decrease:"
-                "force_divisible_by=2:flags=lanczos,setsar=1[fg];"
-                "[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[vout]"
+                f"[fgsrc]scale={width}:{foreground_height}:"
+                "force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={width}:{foreground_height},setsar=1[fg];"
+                "[bg][fg]overlay=0:(H-h)/2:format=auto,format=yuv420p[vout]"
             )
             filter_args = ["-filter_complex", graph, "-map", "[vout]"]
         elif export_style == "center-crop":
