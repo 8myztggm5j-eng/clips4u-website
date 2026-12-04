@@ -151,6 +151,21 @@
       background: #020c17;
     }
 
+    /* Match the exported video's aspect ratio so the preview player itself
+       doesn't introduce black side bars around vertical videos. */
+    #outputPanel .video-wrap {
+      --export-preview-ratio: 0.5625;
+      width: min(100%, calc(52vh * var(--export-preview-ratio)));
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    #outputPanel #outputVideo {
+      width: 100%;
+      height: auto;
+      object-fit: contain;
+    }
+
     .controls-grid {
       display: grid;
       gap: 18px;
@@ -535,8 +550,8 @@
           <div class="control-box">
             <div class="label-row"><span>Export style</span></div>
             <div class="option-grid">
-              <label class="radio"><input type="radio" name="exportStyle" value="original" checked> Original aspect</label>
-              <label class="radio"><input type="radio" name="exportStyle" value="vertical-blur"> 9:16 vertical + blur</label>
+              <label class="radio"><input type="radio" name="exportStyle" value="original"> Original aspect</label>
+              <label class="radio"><input type="radio" name="exportStyle" value="vertical-blur" checked> 9:16 vertical + blur (recommended)</label>
               <label class="radio"><input type="radio" name="exportStyle" value="center-crop"> 9:16 center crop</label>
               <label class="radio"><input type="radio" name="exportStyle" value="classic-vertical"> 9:16 full frame</label>
             </div>
@@ -627,6 +642,15 @@
     const processBtn = document.getElementById('processBtn');
     const outputPanel = document.getElementById('outputPanel');
     const outputVideo = document.getElementById('outputVideo');
+    // The website preview should not create its own black pillars. Match
+    // the visible player width to the actual encoded video dimensions.
+    outputVideo.addEventListener('loadedmetadata', () => {
+      if (!outputVideo.videoWidth || !outputVideo.videoHeight) return;
+      const ratio = outputVideo.videoWidth / outputVideo.videoHeight;
+      outputVideo.closest('.video-wrap')?.style.setProperty(
+        '--export-preview-ratio', String(ratio)
+      );
+    });
     const shareBtn = document.getElementById('shareBtn');
     const downloadLink = document.getElementById('downloadLink');
     const resetClipperBtn = document.getElementById('resetClipperBtn');
@@ -943,7 +967,8 @@
         downloadLink.href = resultURL;
         downloadLink.download = 'clips4u-manual-' + quality + '-' + Date.now() + '.mp4';
         setProgress(100);
-        setStatus(quality.toUpperCase() + ' export ready! Tap Share / Save Video or Download MP4.', 'success');
+        const styleNames = {'original':'Original aspect','vertical-blur':'9:16 landscape + blur','center-crop':'9:16 center crop','classic-vertical':'9:16 full frame'};
+        setStatus(quality.toUpperCase() + ' export ready (' + (styleNames[exportMode] || exportMode) + '). Tap Share / Save Video or Download MP4.', 'success');
       } catch (error) {
         console.error('Oracle export failed:', error);
         setStatus('Oracle export failed: ' + (error?.message || error) + '. 540p/720p local export is still available.', 'error');
