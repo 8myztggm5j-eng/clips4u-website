@@ -430,20 +430,25 @@
           <div><label class="label-row" for="ytLink">YouTube or TikTok video link</label>
           <input id="ytLink" type="url" inputmode="url" placeholder="Paste YouTube or TikTok video URL" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
           <div><label class="label-row" for="ytServer">Backend URL (Oracle or Render)</label>
-          <input id="ytServer" type="url" inputmode="url" placeholder="https://clips4u.YOUR-IP.sslip.io" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
+          <input id="ytServer" type="url" inputmode="url" placeholder="https://clips4u.163-192-153-11.sslip.io" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
           <div><label class="label-row" for="ytKey">Private access key</label>
-          <input id="ytKey" type="password" autocomplete="off" placeholder="Private key configured in Render" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
+          <input id="ytKey" type="password" autocomplete="off" placeholder="Your private Clips4U import key" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
           <label style="display:flex;gap:10px;color:var(--muted);font-size:.9rem;"><input id="ytRights" type="checkbox" style="width:20px;height:20px;flex:0 0 auto;accent-color:var(--blue);"><span>I own this video or have permission to download and edit it.</span></label>
-          <button class="button" id="ytImportBtn" type="button">Import Video</button>
+          <button class="button" id="ytImportBtn" type="button">Import Video From Link</button>
+          <button class="secondary-button" id="chooseSavedVideoBtn" type="button">Choose Saved MP4 From iPhone</button>
           <a id="importDownloadLink" class="button" style="display:none;text-align:center" download="clips4u-import.mp4">Download Original MP4</a>
-          <div class="meta" id="ytImportStatus" role="status" aria-live="polite">Import permitted public videos up to 10 minutes and 90 MB. Download the MP4 or edit it in Clips4U.</div>
+          <div class="meta" id="ytImportStatus" role="status" aria-live="polite">Paste a supported public video link or select a video saved on your iPhone. The link importer supports videos up to 10 minutes and 90 MB.</div>
+          <div class="info-note" id="youtubeDownloadFallback" style="display:none">
+            YouTube is asking our Oracle server to verify its session. This cannot be solved with your Clips4U access key. You can still choose an authorized MP4 from your iPhone above.
+            For your own YouTube uploads, use <a href="https://support.google.com/youtube/answer/56100?co=GENIE.Platform%3DiOS&amp;hl=en" target="_blank" rel="noopener noreferrer">YouTube's official Save to device instructions</a>.
+          </div>
         </div>
-        <div class="info-note">Your local video picker still works without the backend. Cloud servers may be blocked from downloading some YouTube videos.</div>
+        <div class="info-note">TikTok links may download directly. YouTube sometimes blocks cloud server connections; if it does, use a permitted saved MP4 from the Files or Photos app. Clips4U can still export and generate highlights after you select the file.</div>
       </section>
 
       <section class="panel" id="aiHighlightsPanel">
         <h2 style="margin:0 0 8px;">AI: Generate Highlight Clips</h2>
-        <p class="lede">Choose how many clips to create, set their exact length, and optionally burn captions into each 9:16 MP4. Works with local videos and successfully imported YouTube videos.</p>
+        <p class="lede">Choose how many clips to create, set their exact length, and optionally burn captions into each 9:16 MP4. Works with local videos and successfully imported YouTube or TikTok videos.</p>
         <div class="control-box">
           <label style="display:flex;align-items:flex-start;gap:10px;color:var(--muted);font-size:.9rem;margin-bottom:14px;">
             <input type="checkbox" id="aiRights" style="width:20px;height:20px;flex:0 0 20px;accent-color:var(--blue);">
@@ -1187,7 +1192,13 @@
     }
 
     function handleFileSelection(event) {
-      loadSelectedVideo(event.target.files && event.target.files[0]);
+      const file = event.target.files && event.target.files[0];
+      loadSelectedVideo(file);
+      if (file && looksLikeVideoFile(file)) {
+        ytImportStatus.textContent = 'Saved video selected: ' + file.name + '. Set a clip range and choose Export Style below.';
+        const fallback = document.getElementById('youtubeDownloadFallback');
+        if (fallback) fallback.style.display = 'none';
+      }
     }
 
     const ytLink = document.getElementById('ytLink');
@@ -1197,9 +1208,15 @@
     const ytImportBtn = document.getElementById('ytImportBtn');
     const ytImportStatus = document.getElementById('ytImportStatus');
     try {
-      ytServer.value = localStorage.getItem('clips4uImportServer') || 'https://clips4u-import.onrender.com';
+      ytServer.value = localStorage.getItem('clips4uImportServer') || 'https://clips4u.163-192-153-11.sslip.io';
       ytKey.value = sessionStorage.getItem('clips4uImportSessionKey') || '';
     } catch (e) {}
+
+    const youtubeDownloadFallback = document.getElementById('youtubeDownloadFallback');
+    document.getElementById('chooseSavedVideoBtn').addEventListener('click', () => {
+      if (state.busy || state.importing) return;
+      videoInput.click();
+    });
 
     ytImportBtn.addEventListener('click', async () => {
       if (state.busy || state.importing) return;
@@ -1239,7 +1256,8 @@
       ytImportBtn.disabled = true;
       processBtn.disabled = true;
       videoInput.disabled = true;
-      ytImportStatus.textContent = 'Retrieving video. This may take a few minutes. Keep this tab open.';
+      ytImportStatus.textContent = 'Retrieving video. Keep this page open.';
+      youtubeDownloadFallback.style.display = 'none';
       if (importDownloadLink.dataset.blobUrl) URL.revokeObjectURL(importDownloadLink.dataset.blobUrl);
       importDownloadLink.style.display = 'none';
       importDownloadLink.removeAttribute('href');
@@ -1273,10 +1291,16 @@
         importDownloadLink.dataset.blobUrl = savedUrl;
         importDownloadLink.style.display = 'inline-block';
         loadSelectedVideo(file);
-        ytImportStatus.textContent = 'Video imported! Tap Download Original MP4 to save it, or generate clips below.';
+        ytImportStatus.textContent = 'Video imported! Tap Download Original MP4 to save it, or use the export tools below.';
+        youtubeDownloadFallback.style.display = 'none';
         ytLink.value = '';
       } catch (error) {
-        ytImportStatus.textContent = 'Import failed: ' + (error.message || error) + '. Some videos restrict downloads; local file import remains available.';
+        const reason = String(error?.message || error);
+        const youtubeBlocked = /YouTube requires verification|sign in to confirm|not a bot|login required/i.test(reason);
+        youtubeDownloadFallback.style.display = youtubeBlocked ? 'block' : 'none';
+        ytImportStatus.textContent = 'Import failed: ' + reason +
+          (youtubeBlocked ? ' Choose a saved MP4 from your iPhone using the button above.' :
+           ' If you have permission to use the video, try importing a saved MP4 instead.');
       } finally {
         state.importing = false;
         ytImportBtn.disabled = false;
