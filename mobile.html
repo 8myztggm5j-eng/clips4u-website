@@ -544,9 +544,20 @@
 
             <div class="label-row" style="margin-top:16px;"><span>Output resolution</span></div>
             <select id="resolutionSelect">
-              <option value="540x960">540 × 960</option>
-              <option value="720x1280">720 × 1280</option>
+              <option value="540x960">540 × 960 — iPhone export</option>
+              <option value="720x1280">720 × 1280 — iPhone export</option>
+              <option value="1080x1920">1080 × 1920 — Full HD (Oracle)</option>
+              <option value="2160x3840">2160 × 3840 — 4K (Oracle)</option>
             </select>
+            <p style="color:var(--muted);font-size:.85rem;margin:10px 0;">
+              Full HD and 4K manual exports use your private Oracle server, with a 60-second clip limit and 250 MB source file limit.
+              Landscape Original aspect exports at up to 3840 × 2160. 4K upscales smaller sources but cannot add missing detail.
+              Keep this page open until processing completes.
+            </p>
+            <label style="display:flex;align-items:flex-start;gap:10px;color:var(--muted);font-size:.88rem;margin-bottom:12px;">
+              <input type="checkbox" id="manualExportRights" style="width:20px;height:20px;flex:0 0 20px;accent-color:var(--blue);">
+              <span>I have permission to upload and edit this video on my private Oracle server (required for Full HD and 4K).</span>
+            </label>
 
             <div class="inline-actions">
               <button class="button" id="processBtn" type="button">Process clip</button>
@@ -560,7 +571,7 @@
         </div>
 
         <div class="info-note">
-          On iPhone, first try a 15–30 second clip at 540p. Large source videos may exceed Safari's memory limit. After processing, try <strong>Share / Save Video</strong> or use <strong>Download MP4</strong> to save in Files.
+          For local iPhone exports, first try a 15–30 second clip at 540p. 1080p and 4K use Oracle for rendering. Larger files may still be difficult to download on mobile. After processing, use <strong>Share / Save Video</strong> or <strong>Download MP4</strong> to save in Files.
         </div>
       </section>
 
@@ -575,7 +586,7 @@
           <a id="downloadLink" class="secondary-button" href="#" download="clips4u-mobile-clip.mp4">Download MP4</a>
         </div>
 
-        <div class="smallprint">This process runs entirely in your browser using FFmpeg.wasm. The original source never leaves your device.</div>
+        <div class="smallprint">540p/720p exports run in your browser using FFmpeg.wasm. 1080p/4K exports upload your selected video to your private Oracle server for processing. Oracle retains finished exports temporarily and deletes the uploaded source after rendering.</div>
       </section>
     </main>
   </div>
@@ -820,10 +831,140 @@
       return checked ? checked.value : 'original';
     }
 
+
+    async function processCloudExport() {
+      const exportValue = document.getElementById('resolutionSelect').value;
+      const quality = exportValue === '2160x3840' ? '4k' : '1080p';
+      const exportMode = getSelectedExportStyle();
+      const start = state.start, end = state.end;
+      if (!state.file || !(end > start) || !Number.isFinite(end - start)) {
+        setStatus('Choose a video and a valid start/end selection.', 'error');
+        return;
+      }
+      if (end - start > 60) {
+        setStatus('For Oracle 1080p/4K exports, select 60 seconds or less.', 'error');
+        return;
+      }
+      if (state.file.size > 250 * 1024 * 1024) {
+        setStatus('The source exceeds the 250 MB Oracle export limit.', 'error');
+        return;
+      }
+      if (!document.getElementById('manualExportRights').checked) {
+        setStatus('Confirm that you have permission to upload and edit this video on Oracle.', 'error');
+        return;
+      }
+      const backendURL = ytServer.value.trim().replace(/\/+$/, '');
+      const key = ytKey.value.trim();
+      try {
+        const url = new URL(backendURL);
+        if (url.protocol !== 'https:' || url.username || url.password ||
+            url.pathname !== '/' || url.search || url.hash) throw new Error('Invalid URL');
+      } catch (e) {
+        setStatus('Enter your Oracle HTTPS backend URL in the video import section.', 'error');
+        return;
+      }
+      if (key.length < 16) {
+        setStatus('Enter your private Oracle access key in the video import section.', 'error');
+        return;
+      }
+      if (quality === '4k' && !window.confirm(
+        '4K will render on your Oracle server. It can be demanding and slow for a full 60-second clip. ' +
+        'Smaller source videos are enlarged, not enhanced. Keep this page open during the render. Continue?')) return;
+
+      state.busy = true;
+      state.previewing = false;
+      sourceVideo.pause();
+      processBtn.disabled = true;
+      videoInput.disabled = true;
+      let outputBlob;
+      setProgress(5);
+      setStatus('Uploading video to Oracle for ' + quality.toUpperCase() + ' export. Keep this page open.');
+      try {
+        const form = new FormData();
+        form.append('file', state.file, state.name || 'source.mp4');
+        form.append('rights_confirmed', 'true');
+        form.append('start', String(start));
+        form.append('end', String(end));
+        form.append('export_style', exportMode);
+        form.append('output_quality', quality);
+        const submit = await fetch(backendURL + '/api/manual-export', {
+          method: 'POST',
+          headers: {'X-Clips4U-Key':key},
+          body: form,
+          cache: 'no-store'
+        });
+        if (!submit.ok) {
+          let reason = 'HTTP ' + submit.status;
+          try { reason = (await submit.json()).detail || reason; } catch(e) {}
+          throw new Error(reason);
+        }
+        const created = await submit.json();
+        if (!created.job_id) throw new Error('Oracle did not provide an export job ID.');
+        setProgress(20);
+        let completed = false;
+        for (let n = 0; n < 360; n++) {
+          await new Promise(resolve => setTimeout(resolve, 4000));
+          const statusResponse = await fetch(
+            backendURL + '/api/manual-export/' + encodeURIComponent(created.job_id),
+            {headers:{'X-Clips4U-Key':key},cache:'no-store'}
+          );
+          if (!statusResponse.ok) {
+            let reason = 'HTTP ' + statusResponse.status;
+            try { reason = (await statusResponse.json()).detail || reason; } catch(e) {}
+            throw new Error(reason);
+          }
+          const job = await statusResponse.json();
+          if (job.status === 'error') throw new Error(job.error || 'Oracle export failed.');
+          if (job.status === 'complete') { completed = true; break; }
+          setProgress(Math.min(85, 25 + n / 8));
+          setStatus((job.stage || 'Rendering video') + ' on Oracle. Keep this page open.');
+        }
+        if (!completed) throw new Error('Export status timed out. Please try a shorter selection.');
+        setProgress(90);
+        setStatus('Downloading your finished ' + quality.toUpperCase() + ' MP4 from Oracle...');
+        const videoResponse = await fetch(
+          backendURL + '/api/manual-export/' + encodeURIComponent(created.job_id) + '/video',
+          {headers:{'X-Clips4U-Key':key},cache:'no-store'}
+        );
+        if (!videoResponse.ok) {
+          let reason = 'HTTP ' + videoResponse.status;
+          try { reason = (await videoResponse.json()).detail || reason; } catch(e) {}
+          throw new Error(reason);
+        }
+        outputBlob = await videoResponse.blob();
+        if (!outputBlob.size) throw new Error('The exported video was empty.');
+        if (state.outputObjectUrl) {
+          try { URL.revokeObjectURL(state.outputObjectUrl); } catch(e) {}
+        }
+        const resultURL = URL.createObjectURL(outputBlob);
+        state.outputObjectUrl = resultURL;
+        state.processedBlob = outputBlob;
+        outputVideo.src = resultURL;
+        outputVideo.load();
+        outputPanel.classList.add('visible');
+        downloadLink.href = resultURL;
+        downloadLink.download = 'clips4u-manual-' + quality + '-' + Date.now() + '.mp4';
+        setProgress(100);
+        setStatus(quality.toUpperCase() + ' export ready! Tap Share / Save Video or Download MP4.', 'success');
+      } catch (error) {
+        console.error('Oracle export failed:', error);
+        setStatus('Oracle export failed: ' + (error?.message || error) + '. 540p/720p local export is still available.', 'error');
+      } finally {
+        state.busy = false;
+        processBtn.disabled = false;
+        videoInput.disabled = false;
+      }
+    }
+
     async function processClip() {
-      if (state.busy) return;
+      if (state.busy || state.importing) return;
       if (!state.file) {
         setStatus('Choose a local video before processing.', 'error');
+        return;
+      }
+      const resolution = document.getElementById('resolutionSelect').value;
+      if (resolution === '1080x1920' || resolution === '2160x3840') {
+        await processCloudExport();
         return;
       }
 
