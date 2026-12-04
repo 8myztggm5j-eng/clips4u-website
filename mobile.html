@@ -555,7 +555,8 @@
               <label class="radio"><input type="radio" name="exportStyle" value="center-crop"> 9:16 center crop</label>
               <label class="radio"><input type="radio" name="exportStyle" value="classic-vertical"> 9:16 full frame</label>
             </div>
-            <p style="color:var(--muted);font-size:0.85rem;margin:10px 0 0;">The preview above shows your original video. Landscape videos fill the full width with blur above and below in the finished export.</p>
+            <p style="color:var(--muted);font-size:0.85rem;margin:10px 0 0;">For a landscape source, the original is sharp and edge-to-edge, with blur only above and below. Portrait sources cannot create a landscape original.</p>
+            <div class="meta" id="sourceOrientationNote" role="status" aria-live="polite" style="margin-top:10px;">Choose a video to see its dimensions and orientation.</div>
 
             <div class="label-row" style="margin-top:16px;"><span>Output resolution</span></div>
             <select id="resolutionSelect">
@@ -732,7 +733,20 @@
         return;
       }
       const durText = state.duration ? formatTime(state.duration).replace('.0', '') : 'Loading video metadata...';
-      fileMeta.textContent = `${state.name} • ${durText} • Local file only`;
+      const w = sourceVideo.videoWidth, h = sourceVideo.videoHeight;
+      const orientation = w && h ? (w > h ? 'landscape' : h > w ? 'portrait' : 'square') : 'unknown';
+      const sizeText = w && h ? w + ' × ' + h + ' • ' + orientation : 'dimensions pending';
+      fileMeta.textContent = `${state.name} • ${durText} • ${sizeText}`;
+      const note = document.getElementById('sourceOrientationNote');
+      if (note) {
+        if (orientation === 'landscape') {
+          note.textContent = 'Landscape source detected (' + w + ' × ' + h + '). Vertical + Blur will keep this original full-width and clear, with a blurred background above and below.';
+        } else if (orientation === 'portrait') {
+          note.textContent = 'Portrait source detected (' + w + ' × ' + h + '). For a full-width LANDSCAPE video over blur, choose the original horizontal recording. This portrait file cannot recreate the missing landscape sides.';
+        } else {
+          note.textContent = 'Video orientation: ' + orientation + '. Select a horizontal source for the edge-to-edge landscape look.';
+        }
+      }
     }
 
     function attachSourceVideoEvents() {
@@ -815,12 +829,15 @@
     function getExportFilter(mode, width, height) {
       // Returns an object describing whether to use filter_complex and the filter string
       if (mode === 'vertical-blur') {
-        // Fit the original landscape video all the way to the left/right edges.
-        // Keep its full frame and use the blur for empty space above and below.
+        // Landscape: full-width, sharp foreground with blur only above/below.
+        // Portrait: slight inset to show the blurred backdrop; no invented sides.
+        const isLandscape = sourceVideo.videoWidth > sourceVideo.videoHeight;
+        const foregroundWidth = isLandscape ? width : Math.floor(width * 0.86 / 2) * 2;
+        const foregroundHeight = isLandscape ? height : Math.floor(height * 0.86 / 2) * 2;
         const filter =
           `[0:v]split=2[bgsrc][fgsrc];` +
           `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=18:2,setsar=1[bg];` +
-          `[fgsrc]scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];` +
+          `[fgsrc]scale=${foregroundWidth}:${foregroundHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1[fg];` +
           `[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[outv]`;
         return { useFilterComplex: true, filter };
       }
@@ -889,6 +906,11 @@
         setStatus('Enter your private Oracle access key in the video import section.', 'error');
         return;
       }
+      if (exportMode === 'vertical-blur' && sourceVideo.videoHeight >= sourceVideo.videoWidth &&
+          sourceVideo.videoHeight > 0 && !window.confirm(
+        'This file is PORTRAIT (' + sourceVideo.videoWidth + ' × ' + sourceVideo.videoHeight + '). ' +
+        'It does not contain the landscape video you want across the width. ' +
+        'Continue with a portrait video and blurred border, or Cancel to select a LANDSCAPE original?')) return;
       if (quality === '4k' && !window.confirm(
         '4K will render on your Oracle server. It can be demanding and slow for a full 60-second clip. ' +
         'Smaller source videos are enlarged, not enhanced. Keep this page open during the render. Continue?')) return;
@@ -924,6 +946,7 @@
         if (!created.job_id) throw new Error('Oracle did not provide an export job ID.');
         setProgress(20);
         let completed = false;
+        let detectedOrientation = '';
         for (let n = 0; n < 360; n++) {
           await new Promise(resolve => setTimeout(resolve, 4000));
           const statusResponse = await fetch(
@@ -936,6 +959,7 @@
             throw new Error(reason);
           }
           const job = await statusResponse.json();
+          if (job.source_orientation) detectedOrientation = job.source_orientation;
           if (job.status === 'error') throw new Error(job.error || 'Oracle export failed.');
           if (job.status === 'complete') { completed = true; break; }
           setProgress(Math.min(85, 25 + n / 8));
@@ -968,7 +992,9 @@
         downloadLink.download = 'clips4u-manual-' + quality + '-' + Date.now() + '.mp4';
         setProgress(100);
         const styleNames = {'original':'Original aspect','vertical-blur':'9:16 landscape + blur','center-crop':'9:16 center crop','classic-vertical':'9:16 full frame'};
-        setStatus(quality.toUpperCase() + ' export ready (' + (styleNames[exportMode] || exportMode) + '). Tap Share / Save Video or Download MP4.', 'success');
+        setStatus(quality.toUpperCase() + ' export ready (' + (styleNames[exportMode] || exportMode) +
+          (detectedOrientation ? ' • ' + detectedOrientation + ' source' : '') +
+          '). Tap Share / Save Video or Download MP4.', 'success');
       } catch (error) {
         console.error('Oracle export failed:', error);
         setStatus('Oracle export failed: ' + (error?.message || error) + '. 540p/720p local export is still available.', 'error');
