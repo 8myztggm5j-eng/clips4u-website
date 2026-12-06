@@ -6,6 +6,7 @@
   <title>Clips4U Mobile Video Clipper</title>
   <meta name="description" content="Create and export short mobile-friendly clips locally in your browser with Clips4U Mobile Clipper.">
   <style>
+    #oracleSessionControls[hidden], #oracleSessionControls [hidden] { display: none !important; }
     :root {
       --bg: #071426;
       --bg-2: #0d2039;
@@ -399,7 +400,7 @@
 <body>
   <div class="shell">
     <header class="topbar">
-      <a class="back-link" href="index.html">← Clips4U</a>
+      <a class="back-link" href="https://8myztggm5j-eng.github.io/clips4u-website/index.html">← Clips4U</a>
       <span class="pill">Local browser export</span>
     </header>
 
@@ -432,7 +433,8 @@
           <div><label class="label-row" for="ytServer">Backend URL (Oracle or Render)</label>
           <input id="ytServer" type="url" inputmode="url" placeholder="https://clips4u.163-192-153-11.sslip.io" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
           <div><label class="label-row" for="ytKey">Private access key</label>
-          <input id="ytKey" type="password" autocomplete="off" placeholder="Your private Clips4U import key" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
+          <input id="ytKey" type="password" autocomplete="current-password" placeholder="Your private Clips4U import key" style="width:100%;min-height:46px;background:#071426;color:white;border:1px solid var(--line);border-radius:12px;padding:10px;"></div>
+        <div id="oracleSessionControls" hidden><button id="oracleSessionIn" type="button" class="secondary-button">Sign in and remember this browser</button> <button id="oracleSessionOut" type="button" class="secondary-button" hidden>Sign out</button> <span id="oracleSessionStatus" aria-live="polite"></span></div>
           <label style="display:flex;gap:10px;color:var(--muted);font-size:.9rem;"><input id="ytRights" type="checkbox" style="width:20px;height:20px;flex:0 0 auto;accent-color:var(--blue);"><span>I own this video or have permission to download and edit it.</span></label>
           <button class="button" id="ytImportBtn" type="button">Import Video From Link</button>
           <button class="secondary-button" id="chooseSavedVideoBtn" type="button">Choose Saved MP4 From iPhone</button>
@@ -905,7 +907,7 @@
         setStatus('Enter your Oracle HTTPS backend URL in the video import section.', 'error');
         return;
       }
-      if (key.length < 16) {
+      if (key.length < 16 && !oracleSignedIn) {
         setStatus('Enter your private Oracle access key in the video import section.', 'error');
         return;
       }
@@ -936,7 +938,7 @@
         form.append('output_quality', quality);
         const submit = await fetch(backendURL + '/api/manual-export', {
           method: 'POST',
-          headers: {'X-Clips4U-Key':key},
+          headers: oracleHeaders(key),
           body: form,
           cache: 'no-store'
         });
@@ -954,7 +956,7 @@
           await new Promise(resolve => setTimeout(resolve, 4000));
           const statusResponse = await fetch(
             backendURL + '/api/manual-export/' + encodeURIComponent(created.job_id),
-            {headers:{'X-Clips4U-Key':key},cache:'no-store'}
+            {headers:oracleHeaders(key),cache:'no-store'}
           );
           if (!statusResponse.ok) {
             let reason = 'HTTP ' + statusResponse.status;
@@ -973,7 +975,7 @@
         setStatus('Downloading your finished ' + quality.toUpperCase() + ' MP4 from Oracle...');
         const videoResponse = await fetch(
           backendURL + '/api/manual-export/' + encodeURIComponent(created.job_id) + '/video',
-          {headers:{'X-Clips4U-Key':key},cache:'no-store'}
+          {headers:oracleHeaders(key),cache:'no-store'}
         );
         if (!videoResponse.ok) {
           let reason = 'HTTP ' + videoResponse.status;
@@ -1211,12 +1213,55 @@
     const ytLink = document.getElementById('ytLink');
     const ytServer = document.getElementById('ytServer');
     const ytKey = document.getElementById('ytKey');
+    const oracleHosted = location.protocol === 'https:' && location.pathname === '/mobile.html';
+    let oracleSignedIn = false;
+    function oracleHeaders(key) { return key ? {'X-Clips4U-Key': key} : {}; }
+    if (oracleHosted) {
+      const area = document.getElementById('oracleSessionControls');
+      const login = document.getElementById('oracleSessionIn');
+      const logout = document.getElementById('oracleSessionOut');
+      const label = document.getElementById('oracleSessionStatus');
+      area.hidden = false;
+      ytServer.readOnly = true;
+      function showSession(ok) {
+        oracleSignedIn = ok;
+        login.hidden = ok;
+        logout.hidden = !ok;
+        ytKey.disabled = ok;
+        if (ok) ytKey.value = '';
+        label.textContent = ok ? 'Signed in on this browser (up to 14 days).' : 'Not signed in.';
+      }
+      async function sessionRequest(method, key) {
+        const response = await fetch('/api/session', {method, headers: oracleHeaders(key), cache: 'no-store'});
+        if (!response.ok) throw new Error(response.status === 401 ? 'Incorrect Clips4u key.' : 'Session unavailable.');
+        showSession((await response.json()).signed_in === true);
+      }
+      fetch('/api/session', {cache:'no-store'})
+        .then(response => response.ok ? response.json() : {})
+        .then(data => { if (!login.disabled && !logout.disabled) showSession(data.signed_in === true); })
+        .catch(() => { label.textContent = 'Could not check sign-in.'; });
+      login.addEventListener('click', async () => {
+        const key = ytKey.value.trim();
+        if (key.length < 16) { label.textContent = 'Enter your Clips4u key first.'; return; }
+        login.disabled = true;
+        try { await sessionRequest('POST', key); }
+        catch (error) { label.textContent = error.message; }
+        finally { login.disabled = false; }
+      });
+      logout.addEventListener('click', async () => {
+        logout.disabled = true;
+        try { await sessionRequest('DELETE'); }
+        catch (error) { label.textContent = error.message; }
+        finally { logout.disabled = false; }
+      });
+    }
     const ytRights = document.getElementById('ytRights');
     const ytImportBtn = document.getElementById('ytImportBtn');
     const ytImportStatus = document.getElementById('ytImportStatus');
     try {
-      ytServer.value = localStorage.getItem('clips4uImportServer') || 'https://clips4u.163-192-153-11.sslip.io';
-      ytKey.value = sessionStorage.getItem('clips4uImportSessionKey') || '';
+      ytServer.value = oracleHosted ? location.origin : localStorage.getItem('clips4uImportServer') || 'https://clips4u.163-192-153-11.sslip.io';
+      if (oracleHosted) sessionStorage.removeItem('clips4uImportSessionKey');
+      else ytKey.value = sessionStorage.getItem('clips4uImportSessionKey') || '';
     } catch (e) {}
 
     const youtubeDownloadFallback = document.getElementById('youtubeDownloadFallback');
@@ -1250,7 +1295,7 @@
         ytImportStatus.textContent = 'Paste a public YouTube or TikTok video link.';
         return;
       }
-      if (key.length < 16) {
+      if (key.length < 16 && !oracleSignedIn) {
         ytImportStatus.textContent = 'Enter your private Clips4U backend access key.';
         return;
       }
@@ -1272,11 +1317,11 @@
       try {
         try {
           localStorage.setItem('clips4uImportServer', backendURL);
-          sessionStorage.setItem('clips4uImportSessionKey', key);
+          if (!oracleHosted) sessionStorage.setItem('clips4uImportSessionKey', key);
         } catch (e) {}
         const response = await fetch(backendURL + '/api/import', {
           method: 'POST',
-          headers: {'Content-Type':'application/json', 'X-Clips4U-Key':key},
+          headers: {'Content-Type':'application/json', ...oracleHeaders(key)},
           body: JSON.stringify({url:youtubeURL,rights_confirmed:true}),
           cache: 'no-store'
         });
@@ -1372,7 +1417,7 @@
       const pending = (async () => {
         const response = await fetch(job.backendURL + '/api/highlights/' +
           encodeURIComponent(job.id) + '/clip/' + rank, {
-          headers: { 'X-Clips4U-Key': job.key }, cache: 'no-store'
+          headers: oracleHeaders(job.key), cache: 'no-store'
         });
         if (!response.ok) {
           const body = await response.json().catch(() => ({}));
@@ -1550,7 +1595,7 @@
         aiStatus.textContent = 'Enter the HTTPS Render URL in the YouTube import section.';
         return;
       }
-      if (key.length < 16) {
+      if (key.length < 16 && !oracleSignedIn) {
         aiStatus.textContent = 'Enter your private access key in the YouTube import section.';
         return;
       }
@@ -1568,7 +1613,7 @@
         data.append('output_quality', outputQuality);
         data.append('video_layout', videoLayout);
         const response = await fetch(backendURL + '/api/highlights', {
-          method: 'POST', headers:{'X-Clips4U-Key': key}, body:data, cache:'no-store'
+          method: 'POST', headers:oracleHeaders(key), body:data, cache:'no-store'
         });
         const body = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(aiResponseError(response, body));
@@ -1585,7 +1630,7 @@
           await new Promise(resolve => setTimeout(resolve, 3000));
           const poll = await fetch(backendURL + '/api/highlights/' +
             encodeURIComponent(body.job_id), {
-            headers:{'X-Clips4U-Key':key}, cache:'no-store'
+            headers:oracleHeaders(key), cache:'no-store'
           });
           const current = await poll.json().catch(() => ({}));
           if (!poll.ok) throw new Error(aiResponseError(poll, current));
@@ -1731,7 +1776,7 @@
       }
       try {
         if (ytServer.value.trim()) localStorage.setItem('clips4uImportServer', ytServer.value.trim());
-        if (ytKey.value.trim()) sessionStorage.setItem('clips4uImportSessionKey', ytKey.value.trim());
+        if (!oracleHosted && ytKey.value.trim()) sessionStorage.setItem('clips4uImportSessionKey', ytKey.value.trim());
       } catch (e) {}
       window.location.reload();
     });
