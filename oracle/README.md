@@ -66,3 +66,7 @@ To stop the Oracle services:
 ```bash
 sudo docker compose --env-file oracle/.env -f oracle/compose.yaml down
 ```
+
+## Remember your sign-in
+
+After deploying this version, open `https://YOUR_HOSTNAME/mobile.html` directly (not the GitHub Pages editor). Enter your existing Clips4u key and choose **Sign in and remember this browser**. The browser holds an HTTPS-only, HTTP-only session cookie for up to 14 days; the original key is not stored on this editor page. **Sign out** revokes the session on this browser. Private browsing and separate browsers require their own sign-in. Rotating the Oracle key invalidates all existing sessions. The legacy GitHub Pages editor can still use an access key as before.
