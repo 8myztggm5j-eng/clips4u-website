@@ -1,7 +1,7 @@
 """Clips4U private, short-video YouTube and TikTok importer.
 
 Only for public videos the operator owns or is allowed to reuse.
-No cookies, accounts, playlist downloads, DRM bypass or login support.
+No upstream platform credentials, playlist downloads or DRM bypass.
 Temporary files are deleted after each response.
 """
 from __future__ import annotations
@@ -11,16 +11,20 @@ import hmac
 import json
 import logging
 import os
+import hashlib
+import secrets
+import sqlite3
+import time
 import re
 import subprocess
 import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 app = FastAPI(title="Clips4U Video Import", docs_url=None, redoc_url=None)
@@ -42,6 +46,97 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-Clips4U-Key"],
     expose_headers=["Content-Disposition"],
 )
+
+
+SESSION_DOMAIN = os.environ.get("CLIPS4U_DOMAIN", "")
+SESSION_ORIGIN = "https://" + SESSION_DOMAIN if SESSION_DOMAIN else ""
+SESSION_DB = os.environ.get("CLIPS4U_SESSION_DB", "/var/lib/clips4u/sessions.sqlite3")
+SESSION_COOKIE = "__Host-clips4u-session"
+SESSION_AGE = 14 * 24 * 3600
+EDITOR_PATH = Path("/app/mobile.html")
+SESSION_PATHS = ("/api/import", "/api/highlights", "/api/manual-export")
+
+def session_digest(token):
+    # Key rotation also invalidates any previously issued sessions.
+    return hmac.new(ACCESS_KEY.encode(), b"clips4u-session-v1:" + token.encode(), hashlib.sha256).hexdigest()
+
+def session_op(action, token):
+    now = int(time.time())
+    token_hash = session_digest(token)
+    with sqlite3.connect(SESSION_DB, timeout=3) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+        if action == "create":
+            db.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
+            db.execute("INSERT INTO sessions VALUES (?, ?)", (token_hash, now + SESSION_AGE))
+        elif action == "delete":
+            db.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
+        else:
+            return db.execute("SELECT 1 FROM sessions WHERE token = ? AND expires > ?", (token_hash, now)).fetchone() is not None
+
+def matching_site(request):
+    return bool(SESSION_ORIGIN and request.url.hostname == SESSION_DOMAIN and len(ACCESS_KEY) >= 16)
+
+def read_token(request):
+    token = request.cookies.get(SESSION_COOKIE, "")
+    return token if re.fullmatch(r"[A-Za-z0-9_-]{43}", token) else ""
+
+def no_cache():
+    return {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+@app.get("/mobile.html", include_in_schema=False)
+def oracle_editor(request: Request):
+    if not matching_site(request) or not EDITOR_PATH.is_file():
+        raise HTTPException(404, "Editor unavailable")
+    return FileResponse(EDITOR_PATH, media_type="text/html", headers=no_cache())
+
+@app.get("/api/session", include_in_schema=False)
+async def session_status(request: Request):
+    token = read_token(request)
+    signed_in = matching_site(request) and bool(token) and await run_in_threadpool(session_op, "read", token)
+    return JSONResponse({"signed_in": bool(signed_in)}, headers=no_cache())
+
+@app.post("/api/session", include_in_schema=False)
+async def sign_in(request: Request, x_clips4u_key: str | None = Header(default=None)):
+    if not matching_site(request) or request.headers.get("origin") != SESSION_ORIGIN:
+        raise HTTPException(403, "Sign in from your Oracle-hosted editor")
+    if not x_clips4u_key or not hmac.compare_digest(x_clips4u_key.encode(), ACCESS_KEY.encode()):
+        raise HTTPException(401, "Incorrect Clips4u key")
+    old = read_token(request)
+    if old:
+        await run_in_threadpool(session_op, "delete", old)
+    token = secrets.token_urlsafe(32)
+    await run_in_threadpool(session_op, "create", token)
+    response = JSONResponse({"signed_in": True}, headers=no_cache())
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_AGE, path="/",
+                        secure=True, httponly=True, samesite="strict")
+    return response
+
+@app.delete("/api/session", include_in_schema=False)
+async def sign_out(request: Request):
+    if not matching_site(request) or request.headers.get("origin") != SESSION_ORIGIN:
+        raise HTTPException(403, "Sign out from your Oracle-hosted editor")
+    token = read_token(request)
+    if token:
+        await run_in_threadpool(session_op, "delete", token)
+    response = JSONResponse({"signed_in": False}, headers=no_cache())
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+    return response
+
+@app.middleware("http")
+async def authenticate_editor_session(request: Request, call_next):
+    path = request.url.path
+    allowed = any(path == prefix or path.startswith(prefix + "/") for prefix in SESSION_PATHS)
+    token = read_token(request) if allowed and matching_site(request) else ""
+    is_same_origin = request.headers.get("origin") == SESSION_ORIGIN
+    is_read = request.method in ("GET", "HEAD")
+    header_present = "x-clips4u-key" in request.headers
+    if token and (is_same_origin or is_read) and not header_present:
+        if await run_in_threadpool(session_op, "read", token):
+            # Existing endpoints still enforce the same access-key check.
+            request.scope["headers"] = [*request.scope["headers"], (b"x-clips4u-key", ACCESS_KEY.encode())]
+            # Request.headers may already be cached; route handling receives the updated ASGI scope.
+    return await call_next(request)
+
 
 class ImportRequest(BaseModel):
     url: str = Field(min_length=12, max_length=500)
