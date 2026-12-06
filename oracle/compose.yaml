@@ -10,7 +10,11 @@ services:
     init: true
     environment:
       CLIPS4U_IMPORT_KEY: "${CLIPS4U_IMPORT_KEY:?Create an access key in oracle/.env}"
+      CLIPS4U_DOMAIN: "${CLIPS4U_DOMAIN:?Set your domain in oracle/.env}"
       CLIPS4U_ALLOWED_ORIGIN: "https://8myztggm5j-eng.github.io"
+    volumes:
+      - ../mobile.html:/app/mobile.html:ro
+      - clips4u_sessions:/var/lib/clips4u
     expose:
       - "10000"
     tmpfs:
@@ -33,5 +37,6 @@ services:
       - caddy_config:/config
 
 volumes:
+  clips4u_sessions:
   caddy_data:
   caddy_config:
