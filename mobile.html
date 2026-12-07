@@ -407,13 +407,13 @@
     <main>
       <section class="panel" id="stainedShirtPanel" hidden>
         <h2 style="margin:0 0 8px;">Stained Shirt Reviews</h2>
-        <p class="lede">Turn one raw food review into a vertical video. Oracle trims long pauses, keeps the opening and verdict when it recognizes speech, balances volume, and adds captions and a short branded title.</p>
+        <p class="lede">Turn one raw food review into a vertical video. Oracle pulls the strongest talking points into a 30–60 second edit, adds speech captions, and puts your spoken rating at the end when it finds one. No intro.</p>
         <form id="stainedShirtForm">
           <label class="file-picker" for="stainedShirtFile">
             <input id="stainedShirtFile" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" required>
             <span>Choose raw review footage</span>
           </label>
-          <p class="meta" id="stainedShirtName">One MP4 or MOV up to 250 MB and 10 minutes. Exports at 1080 × 1920.</p>
+          <p class="meta" id="stainedShirtName">One MP4 or MOV, 30 seconds to 10 minutes, up to 250 MB. Exports at 1080 × 1920.</p>
           <label class="radio" style="margin-bottom:14px;">
             <input type="checkbox" id="stainedShirtRights" required>
             <span>I own or have permission to edit this footage on my Oracle server.</span>
@@ -1309,7 +1309,7 @@
       upload.addEventListener('change', () => {
         clearReview();
         rights.checked = false;
-        name.textContent = upload.files[0]?.name || 'One video up to 250 MB and 10 minutes.';
+        name.textContent = upload.files[0]?.name || 'One video, 30 seconds to 10 minutes, up to 250 MB.';
         status.textContent = 'Nothing is posted automatically.';
       });
       form.addEventListener('submit', async event => {
