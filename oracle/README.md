@@ -74,13 +74,13 @@ After deploying this version, open `https://YOUR_HOSTNAME/mobile.html` directly 
 ## Stained Shirt Reviews
 
 In the private Oracle-hosted editor, open **Stained Shirt Reviews** at the top.
-Choose one raw clip (maximum 250 MB and 10 minutes), confirm editing rights, and
+Choose one raw clip (30 seconds to 10 minutes, up to 250 MB), confirm editing rights, and
 tap **Edit my review**. Sign in on the same page if prompted.
 
-The editor exports one 1080 × 1920 MP4 (roughly up to one minute). Speech timing
-and review words guide the chronological cuts; they do not identify visual
-actions such as a silent first bite. Film the setup, say the taste/texture out
-loud, and finish with your verdict. Quiet footage exports the opening without
-captions when there is no recognizable speech. Preview and download the file;
+The editor exports one 30–60 second 1080 × 1920 MP4 with no intro. It uses
+spoken taste, texture, value and reaction cues to select cuts. Say a rating
+like “I give it an eight out of ten” aloud so Oracle can play that exact beat
+at the end. It flags a missing rating instead of inserting a guess. It does
+not identify visual actions such as a silent first bite. Preview and download the file;
 the editor does not post it. Raw footage is discarded after processing, and
 finished files expire after approximately one hour.

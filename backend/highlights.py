@@ -21,7 +21,7 @@ from secrets import token_urlsafe
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from review import MAX_REVIEW_UPLOAD, review_ranges
+from review import MAX_REVIEW_UPLOAD, MIN_REVIEW_SECONDS, plan_review
 
 router = APIRouter()
 logger = logging.getLogger("clips4u.highlights")
@@ -210,7 +210,7 @@ def write_caption_file(words: list[dict], start: float, end: float, target: Path
 
 def render_vertical_mp4(source_path: str, target: Path, start: float, end: float,
                         subtitle_path: Path | None, output_quality: str = "540p",
-                        video_layout: str = "blur", review_brand: bool = False) -> None:
+                        video_layout: str = "blur") -> None:
     """Compose portrait or wide foreground with synchronized blurred backdrop.
 
     portrait_blur creates a sharp 9:16 center-cropped foreground with a narrow
@@ -238,12 +238,6 @@ def render_vertical_mp4(source_path: str, target: Path, start: float, end: float
         f"subtitles=filename='{subtitle_path}':force_style='{style}'"
         if subtitle_path else None
     )
-    brand_filter = (
-        "drawtext=font='DejaVu Sans':text='STAINED SHIRT REVIEWS':"
-        "fontsize=h/32:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=20:"
-        "x=(w-tw)/2:y=h*0.13:enable='lt(t,2.2)'"
-    ) if review_brand else None
-
     if video_layout in ("portrait_blur", "blur"):
         # Both foreground and blurred background are copies of the same frame.
         # Blurring at a small size keeps 4K memory demands lower.
@@ -272,8 +266,6 @@ def render_vertical_mp4(source_path: str, target: Path, start: float, end: float
         )
         if subtitle_filter:
             graph += f",{subtitle_filter}"
-        if brand_filter:
-            graph += f",{brand_filter}"
         graph += "[vout]"
         filter_args = ["-filter_complex", graph, "-map", "[vout]"]
     else:
@@ -285,8 +277,6 @@ def render_vertical_mp4(source_path: str, target: Path, start: float, end: float
             filters.append("unsharp=5:5:0.35:5:5:0.0")
         if subtitle_filter:
             filters.append(subtitle_filter)
-        if brand_filter:
-            filters.append(brand_filter)
         filter_args = ["-vf", ",".join(filters), "-map", "0:v:0"]
 
     try:
@@ -330,7 +320,7 @@ def render_food_review(job: dict, folder: str, source_path: str, words: list[dic
     if round(rotation / 90) % 2:
         w, h = h, w
     layout = "crop" if abs(w / h - 9 / 16) < 0.04 else "blur"
-    segments = review_ranges(words, duration)
+    segments, rating_found = plan_review(words, duration)
     captioned = False
     parts = []
     for i, (start, end) in enumerate(segments):
@@ -340,7 +330,7 @@ def render_food_review(job: dict, folder: str, source_path: str, words: list[dic
         use_caption = write_caption_file(words, start, end, caption)
         captioned |= use_caption
         render_vertical_mp4(source_path, path, start, end, caption if use_caption else None,
-                            "1080p", layout, review_brand=i == 0)
+                            "1080p", layout)
         caption.unlink(missing_ok=True)
         parts.append(path)
     listing = root / "review_parts.txt"
@@ -366,7 +356,9 @@ def render_food_review(job: dict, folder: str, source_path: str, words: list[dic
                    "bytes": target.stat().st_size, "captions": captioned,
                    "width": 1080, "height": 1920}],
         "language": language,
-        "note": "" if captioned else "No recognizable speech was available for captions.",
+        "rating_found": rating_found,
+        "note": ("No clear spoken rating found. Check the ending before posting." if not rating_found
+                 else "The detected spoken rating is at the end. Preview it before posting."),
     }
 
 
@@ -379,6 +371,8 @@ def analyze(job_id: str, folder: str, source_path: str,
     try:
         job.update(status="running", stage="Checking video", updated=time.time())
         duration = probe_seconds(Path(source_path))
+        if edit_mode == "review" and duration < MIN_REVIEW_SECONDS:
+            raise ValueError("Upload at least 30 seconds of raw footage for a 30–60 second review.")
         audio_path = Path(folder) / "speech.wav"
         job.update(stage="Extracting speech audio", updated=time.time())
         result = subprocess.run([
@@ -613,6 +607,8 @@ def render_manual_export(
     try:
         job.update(status="running", stage="Inspecting source video", updated=time.time())
         duration = probe_seconds(Path(source_path))
+        if edit_mode == "review" and duration < MIN_REVIEW_SECONDS:
+            raise ValueError("Upload at least 30 seconds of raw footage for a 30–60 second review.")
         if end > duration + 0.25:
             raise ValueError("Selected end time exceeds the source video length.")
         details = subprocess.run(
