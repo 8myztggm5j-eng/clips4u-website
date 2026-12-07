@@ -405,6 +405,28 @@
     </header>
 
     <main>
+      <section class="panel" id="stainedShirtPanel" hidden>
+        <h2 style="margin:0 0 8px;">Stained Shirt Reviews</h2>
+        <p class="lede">Turn one raw food review into a vertical video. Oracle trims long pauses, keeps the opening and verdict when it recognizes speech, balances volume, and adds captions and a short branded title.</p>
+        <form id="stainedShirtForm">
+          <label class="file-picker" for="stainedShirtFile">
+            <input id="stainedShirtFile" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" required>
+            <span>Choose raw review footage</span>
+          </label>
+          <p class="meta" id="stainedShirtName">One MP4 or MOV up to 250 MB and 10 minutes. Exports at 1080 × 1920.</p>
+          <label class="radio" style="margin-bottom:14px;">
+            <input type="checkbox" id="stainedShirtRights" required>
+            <span>I own or have permission to edit this footage on my Oracle server.</span>
+          </label>
+          <button class="button" id="stainedShirtRun" type="submit">Edit my review</button>
+        </form>
+        <div class="meta" id="stainedShirtStatus" role="status" aria-live="polite">Sign in using the controls below. Nothing is posted automatically.</div>
+        <div id="stainedShirtOutput" hidden>
+          <div class="video-wrap"><video id="stainedShirtPreview" playsinline controls preload="metadata"></video></div>
+          <div class="share-row"><a class="secondary-button" id="stainedShirtDownload" download="stained-shirt-review.mp4">Download review MP4</a></div>
+        </div>
+      </section>
+
       <section class="panel">
         <h1>Mobile Video Clipper</h1>
         <p class="lede">Choose a local video, trim it on your phone, and export a one-off clip without uploading anything to a server.</p>
@@ -1263,6 +1285,94 @@
       if (oracleHosted) sessionStorage.removeItem('clips4uImportSessionKey');
       else ytKey.value = sessionStorage.getItem('clips4uImportSessionKey') || '';
     } catch (e) {}
+
+    if (oracleHosted) {
+      document.getElementById('stainedShirtPanel').hidden = false;
+      const form = document.getElementById('stainedShirtForm');
+      const upload = document.getElementById('stainedShirtFile');
+      const rights = document.getElementById('stainedShirtRights');
+      const start = document.getElementById('stainedShirtRun');
+      const status = document.getElementById('stainedShirtStatus');
+      const name = document.getElementById('stainedShirtName');
+      const output = document.getElementById('stainedShirtOutput');
+      const preview = document.getElementById('stainedShirtPreview');
+      const download = document.getElementById('stainedShirtDownload');
+      let reviewUrl = '';
+      function clearReview() {
+        if (reviewUrl) URL.revokeObjectURL(reviewUrl);
+        reviewUrl = '';
+        preview.removeAttribute('src');
+        preview.load();
+        download.removeAttribute('href');
+        output.hidden = true;
+      }
+      upload.addEventListener('change', () => {
+        clearReview();
+        rights.checked = false;
+        name.textContent = upload.files[0]?.name || 'One video up to 250 MB and 10 minutes.';
+        status.textContent = 'Nothing is posted automatically.';
+      });
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const file = upload.files[0];
+        if (!file || !rights.checked || start.disabled) return;
+        if (!/\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) {
+          status.textContent = 'Choose an MP4, MOV, M4V, WebM or MKV file.';
+          return;
+        }
+        if (!file.size || file.size > 250 * 1024 * 1024) {
+          status.textContent = 'Choose a non-empty video under 250 MB.';
+          return;
+        }
+        const key = ytKey.value.trim();
+        if (!oracleSignedIn && key.length < 16) {
+          status.textContent = 'Enter your existing Clips4u key or sign in below first.';
+          ytKey.focus();
+          return;
+        }
+        clearReview();
+        start.disabled = upload.disabled = rights.disabled = true;
+        status.textContent = 'Uploading to Oracle… Keep this page open.';
+        const fetchOptions = {headers:oracleHeaders(key), credentials:'same-origin', cache:'no-store'};
+        const endpoint = '/api/highlights';
+        async function jsonOrError(response) {
+          const body = await response.json().catch(() => ({}));
+          if (response.ok) return body;
+          if (response.status === 401) throw new Error('Your Oracle session expired. Sign in below and try again.');
+          throw new Error(typeof body.detail === 'string' ? body.detail : 'Oracle returned an error (' + response.status + ').');
+        }
+        try {
+          const data = new FormData();
+          data.append('file', file, file.name);
+          data.append('rights_confirmed', 'true');
+          data.append('edit_mode', 'review');
+          const created = await jsonOrError(await fetch(endpoint, {...fetchOptions, method:'POST', body:data}));
+          if (!created.job_id) throw new Error('No review job was returned. Rebuild the Oracle backend and try again.');
+          const jobPath = endpoint + '/' + encodeURIComponent(created.job_id);
+          let result;
+          for (let attempt = 0; attempt < 300; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            const progress = await jsonOrError(await fetch(jobPath, fetchOptions));
+            status.textContent = (progress.stage || 'Editing') + '…';
+            if (progress.status === 'error') throw new Error(progress.error || 'Oracle couldn’t edit this video.');
+            if (progress.status === 'complete') { result = progress.result; break; }
+          }
+          if (result?.clips?.[0]?.filename !== 'stained-shirt-review.mp4')
+            throw new Error('Oracle did not return a review. Update the Oracle backend or try a shorter file.');
+          status.textContent = 'Loading your finished video…';
+          const response = await fetch(jobPath + '/clip/1', fetchOptions);
+          if (!response.ok) await jsonOrError(response);
+          reviewUrl = URL.createObjectURL(await response.blob());
+          preview.src = download.href = reviewUrl;
+          output.hidden = false;
+          status.textContent = 'Review ready. ' + (result.note || 'Preview it before posting.');
+        } catch (error) {
+          status.textContent = error.message || 'Could not finish the review.';
+        } finally {
+          start.disabled = upload.disabled = rights.disabled = false;
+        }
+      });
+    }
 
     const youtubeDownloadFallback = document.getElementById('youtubeDownloadFallback');
     document.getElementById('chooseSavedVideoBtn').addEventListener('click', () => {

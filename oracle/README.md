@@ -70,3 +70,17 @@ sudo docker compose --env-file oracle/.env -f oracle/compose.yaml down
 ## Remember your sign-in
 
 After deploying this version, open `https://YOUR_HOSTNAME/mobile.html` directly (not the GitHub Pages editor). Enter your existing Clips4u key and choose **Sign in and remember this browser**. The browser holds an HTTPS-only, HTTP-only session cookie for up to 14 days; the original key is not stored on this editor page. **Sign out** revokes the session on this browser. Private browsing and separate browsers require their own sign-in. Rotating the Oracle key invalidates all existing sessions. The legacy GitHub Pages editor can still use an access key as before.
+
+## Stained Shirt Reviews
+
+In the private Oracle-hosted editor, open **Stained Shirt Reviews** at the top.
+Choose one raw clip (maximum 250 MB and 10 minutes), confirm editing rights, and
+tap **Edit my review**. Sign in on the same page if prompted.
+
+The editor exports one 1080 × 1920 MP4 (roughly up to one minute). Speech timing
+and review words guide the chronological cuts; they do not identify visual
+actions such as a silent first bite. Film the setup, say the taste/texture out
+loud, and finish with your verdict. Quiet footage exports the opening without
+captions when there is no recognizable speech. Preview and download the file;
+the editor does not post it. Raw footage is discarded after processing, and
+finished files expire after approximately one hour.
