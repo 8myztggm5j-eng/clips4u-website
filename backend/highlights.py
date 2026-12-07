@@ -21,6 +21,7 @@ from secrets import token_urlsafe
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from review import MAX_REVIEW_UPLOAD, review_ranges
 
 router = APIRouter()
 logger = logging.getLogger("clips4u.highlights")
@@ -209,7 +210,7 @@ def write_caption_file(words: list[dict], start: float, end: float, target: Path
 
 def render_vertical_mp4(source_path: str, target: Path, start: float, end: float,
                         subtitle_path: Path | None, output_quality: str = "540p",
-                        video_layout: str = "blur") -> None:
+                        video_layout: str = "blur", review_brand: bool = False) -> None:
     """Compose portrait or wide foreground with synchronized blurred backdrop.
 
     portrait_blur creates a sharp 9:16 center-cropped foreground with a narrow
@@ -237,6 +238,11 @@ def render_vertical_mp4(source_path: str, target: Path, start: float, end: float
         f"subtitles=filename='{subtitle_path}':force_style='{style}'"
         if subtitle_path else None
     )
+    brand_filter = (
+        "drawtext=font='DejaVu Sans':text='STAINED SHIRT REVIEWS':"
+        "fontsize=h/32:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=20:"
+        "x=(w-tw)/2:y=h*0.13:enable='lt(t,2.2)'"
+    ) if review_brand else None
 
     if video_layout in ("portrait_blur", "blur"):
         # Both foreground and blurred background are copies of the same frame.
@@ -266,6 +272,8 @@ def render_vertical_mp4(source_path: str, target: Path, start: float, end: float
         )
         if subtitle_filter:
             graph += f",{subtitle_filter}"
+        if brand_filter:
+            graph += f",{brand_filter}"
         graph += "[vout]"
         filter_args = ["-filter_complex", graph, "-map", "[vout]"]
     else:
@@ -277,6 +285,8 @@ def render_vertical_mp4(source_path: str, target: Path, start: float, end: float
             filters.append("unsharp=5:5:0.35:5:5:0.0")
         if subtitle_filter:
             filters.append(subtitle_filter)
+        if brand_filter:
+            filters.append(brand_filter)
         filter_args = ["-vf", ",".join(filters), "-map", "0:v:0"]
 
     try:
@@ -304,9 +314,66 @@ def render_vertical_mp4(source_path: str, target: Path, start: float, end: float
         raise ValueError("The rendered clip exceeded 90 MB. Choose a lower quality or shorter length.")
 
 
+def render_food_review(job: dict, folder: str, source_path: str, words: list[dict],
+                       duration: float, language: str) -> dict:
+    root = Path(folder)
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_streams", "-of", "json", source_path],
+        capture_output=True, timeout=25, check=True,
+    )
+    streams = json.loads(probe.stdout)["streams"]
+    video = next((s for s in streams if s["codec_type"] == "video"), None)
+    if not video:
+        raise ValueError("This file has no video track.")
+    w, h = video["width"], video["height"]
+    rotation = next((d["rotation"] for d in video.get("side_data_list", []) if "rotation" in d), 0)
+    if round(rotation / 90) % 2:
+        w, h = h, w
+    layout = "crop" if abs(w / h - 9 / 16) < 0.04 else "blur"
+    segments = review_ranges(words, duration)
+    captioned = False
+    parts = []
+    for i, (start, end) in enumerate(segments):
+        job.update(stage=f"Editing part {i + 1} of {len(segments)}", updated=time.time())
+        path = root / f"review_part_{i}.mp4"
+        caption = root / f"review_captions_{i}.srt"
+        use_caption = write_caption_file(words, start, end, caption)
+        captioned |= use_caption
+        render_vertical_mp4(source_path, path, start, end, caption if use_caption else None,
+                            "1080p", layout, review_brand=i == 0)
+        caption.unlink(missing_ok=True)
+        parts.append(path)
+    listing = root / "review_parts.txt"
+    listing.write_text("".join(f"file '{p.name}'\n" for p in parts), encoding="ascii")
+    target = root / "clip_1.mp4"
+    job.update(stage="Balancing audio and assembling the MP4", updated=time.time())
+    audio = ["-map", "0:a:0", "-af", "loudnorm=I=-16:LRA=11:TP=-1.5",
+             "-ar", "48000", "-c:a", "aac", "-b:a", "128k"] if any(
+        s["codec_type"] == "audio" for s in streams
+    ) else []
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "1",
+         "-i", str(listing), "-map", "0:v:0", "-c:v", "copy", *audio,
+         "-movflags", "+faststart", str(target)],
+        capture_output=True, timeout=100, check=True,
+    )
+    if target.stat().st_size == 0 or target.stat().st_size > MAX_BYTES:
+        raise ValueError("The finished review exceeds the 90 MB output limit.")
+    for p in [*parts, listing]:
+        p.unlink()
+    return {
+        "clips": [{"rank": 1, "filename": "stained-shirt-review.mp4",
+                   "bytes": target.stat().st_size, "captions": captioned,
+                   "width": 1080, "height": 1920}],
+        "language": language,
+        "note": "" if captioned else "No recognizable speech was available for captions.",
+    }
+
+
 def analyze(job_id: str, folder: str, source_path: str,
             clip_count: int, clip_length: int, captions: bool,
-            output_quality: str = "540p", video_layout: str = "blur") -> None:
+            output_quality: str = "540p", video_layout: str = "blur",
+            edit_mode: str = "highlights") -> None:
     global ACTIVE_JOB
     job = JOBS[job_id]
     try:
@@ -319,7 +386,8 @@ def analyze(job_id: str, folder: str, source_path: str,
             "-i", source_path, "-map", "0:a:0", "-vn",
             "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(audio_path)
         ], capture_output=True, timeout=100)
-        if result.returncode or not audio_path.is_file():
+        has_audio = result.returncode == 0 and audio_path.is_file()
+        if not has_audio and edit_mode != "review":
             raise ValueError("Could not read an audio track. This feature needs speech in the video.")
         job.update(stage="Transcribing speech in a separate low-memory process", updated=time.time())
         # The worker exits immediately after transcription. Only then does FFmpeg
@@ -328,20 +396,30 @@ def analyze(job_id: str, folder: str, source_path: str,
         logger.info("highlights stage=transcription_started job=%s", job_id[:8])
         try:
             speech = subprocess.run([
-                sys.executable, "/app/transcribe_worker.py",
+                sys.executable, str(Path(__file__).with_name("transcribe_worker.py")),
                 str(audio_path), str(transcript_path)
-            ], capture_output=True, timeout=480)
+            ], capture_output=True, timeout=480) if has_audio else None
         except subprocess.TimeoutExpired as exc:
             logger.warning("highlights stage=transcription_timeout job=%s", job_id[:8])
             raise ValueError("Speech transcription took too long. Try a shorter source video.") from exc
-        if speech.returncode or not transcript_path.exists():
+        if has_audio and (speech.returncode or not transcript_path.exists()):
             logger.warning("highlights stage=transcription_failed exit=%s job=%s",
                            speech.returncode, job_id[:8])
             raise ValueError("Speech transcription could not finish on this server. Try a shorter source or retry later.")
-        transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+        transcript = json.loads(transcript_path.read_text(encoding="utf-8")) if has_audio else {}
         words = transcript.get("words", [])
         language = transcript.get("language", "unknown")
         transcript_path.unlink(missing_ok=True)
+        if edit_mode == "review":
+            result = render_food_review(job, folder, source_path, words, duration, language)
+            Path(source_path).unlink(missing_ok=True)
+            audio_path.unlink(missing_ok=True)
+            job["output_dir"] = folder
+            job.update(status="complete", stage="Review MP4 ready", result=result, updated=time.time())
+            expiration = Timer(EXPIRE_SECONDS + 60, cleanup_jobs)
+            expiration.daemon = True
+            expiration.start()
+            return
         job.update(stage="Ranking speech highlights", updated=time.time())
         logger.info("highlights stage=transcription_complete job=%s count=%s", job_id[:8], len(words))
         if len(words) < 6:
@@ -423,11 +501,14 @@ async def start_highlights(
     output_quality: str = Form("540p"),
     video_layout: str = Form("blur"),
     x_clips4u_key: str | None = Header(default=None),
+    edit_mode: str = Form("highlights"),
 ):
     global ACTIVE_JOB
     require_key(x_clips4u_key)
     if rights_confirmed.lower() != "true":
         raise HTTPException(400, "Confirm you own or are allowed to analyze this video")
+    if edit_mode not in ("highlights", "review"):
+        raise HTTPException(400, "Unknown editing mode")
     if not 1 <= clip_count <= 5:
         raise HTTPException(400, "Choose between 1 and 5 clips")
     if clip_length not in (15, 20, 30, 45, 60):
@@ -443,28 +524,31 @@ async def start_highlights(
         raise HTTPException(400, "Choose an MP4, MOV, M4V, WEBM or MKV video file")
     folder = tempfile.mkdtemp(prefix="clips4u_analysis_")
     dest = Path(folder) / ("source" + Path(file.filename).suffix.lower())
+    max_upload = MAX_REVIEW_UPLOAD if edit_mode == "review" else MAX_BYTES
+    # Reserve the single server slot before the first awaited write/read.
+    job_id = token_urlsafe(20)
+    ACTIVE_JOB = job_id
     # Stream to disk instead of retaining a 90 MB upload in memory.
     try:
         total = 0
         with open(dest, "wb") as out:
             while chunk := await file.read(1024 * 1024):
                 total += len(chunk)
-                if total > MAX_BYTES:
-                    raise HTTPException(413, "Video is over the 90 MB analysis limit")
+                if total > max_upload:
+                    raise HTTPException(413, f"Video is over the {max_upload // (1024*1024)} MB upload limit")
                 out.write(chunk)
         if total == 0:
             raise HTTPException(400, "Video is empty")
-    except Exception:
+    except BaseException:
+        ACTIVE_JOB = None
         shutil.rmtree(folder, ignore_errors=True)
         raise
     finally:
         await file.close()
-    job_id = token_urlsafe(20)
     JOBS[job_id] = {"status": "queued", "stage": "Waiting to analyze", "updated": time.time()}
-    ACTIVE_JOB = job_id
     background_tasks.add_task(analyze, job_id, folder, str(dest),
                               clip_count, clip_length, captions, output_quality,
-                              video_layout)
+                              video_layout, edit_mode)
     return {"job_id": job_id, "status": "queued"}
 
 
@@ -497,7 +581,8 @@ def download_highlight(job_id: str, rank: int, x_clips4u_key: str | None = Heade
         raise HTTPException(404, "Temporary video file has expired.")
     return FileResponse(
         str(file_path), media_type="video/mp4",
-        filename=f"clips4u-highlight-{rank}.mp4", content_disposition_type="attachment",
+        filename=next(clip["filename"] for clip in clips if clip["rank"] == rank),
+        content_disposition_type="attachment",
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     )
 
